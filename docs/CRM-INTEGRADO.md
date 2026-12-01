@@ -22,3 +22,10 @@ A conexão Lovable autorizada permite consultar o banco candidato via query_data
 - Seis verificações unitárias das funções reais executadas: normalização BR, duplicidade, proteção de arquivados, revisão conhecida, revisão obrigatória e ID repetido.
 - Clone no ambiente de execução bloqueado por resolução DNS; testes em navegador e banco não realizados.
 - Repositório público: nunca incluir dados pessoais ou credenciais. A página raiz tem autenticação local demonstrativa e não deve ser considerada segurança de produção. O piloto é exclusivamente crm-filtros.
+
+## Implantação 01/12/2026 — segunda etapa
+- Estrutura principal e lista privada de e-mails autorizados aplicadas ao banco Atendente; conta do proprietário da Lovable autorizada como admin, sem e-mail no GitHub.
+- Confirmados RLS, negação de leitura e RPC para anônimos, publicação Realtime e preservação da linha da fila.
+- Teste SQL transacional com registros sintéticos: inserção, atualização, conflito, arquivamento e auditoria; rollback realizado.
+- Primeiro acesso pelo botão Criar primeiro acesso e confirmação de e-mail. O banco não contém contatos reais ainda. Migração por dispositivo depende de acesso ao IndexedDB e confirmação do operador.
+- GitHub Actions inicial: duas execuções concluídas com sucesso.

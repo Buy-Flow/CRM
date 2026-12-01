@@ -37,7 +37,7 @@ window.addEventListener('unhandledrejection',e=>{fail(e.reason);});
 const button=(label,fn,primary=false)=>{const b=document.createElement('button');b.type='button';b.className='btn '+(primary?'primary':'ghost');b.textContent=label;b.addEventListener('click',async()=>{b.disabled=true;try{await fn();}catch(e){fail(e);}finally{b.disabled=false;}});return b;};
 function saveFile(name,data){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 async function backup(){const contacts=await local.get();saveFile('crm-backup-local-'+X.todayKey()+'.json',{version:1,createdAt:X.nowIso(),contacts});X.toast('Backup local completo exportado.');}
-const dialog=document.createElement('dialog');dialog.className='crm-cloud-dialog';dialog.innerHTML='<h2>Banco compartilhado</h2><p>Entre com um usuário autorizado. Não use chave secreta ou service_role.</p><form id="cloud-login"><label>URL do Supabase<input id="cloud-url" type="url" required placeholder="https://projeto.supabase.co"></label><label>Chave pública (anon / publishable)<input id="cloud-key" required autocomplete="off"></label><label>E-mail<input id="cloud-email" type="email" required autocomplete="username"></label><label>Senha<input id="cloud-password" type="password" required autocomplete="current-password"></label><button class="btn primary" type="submit">Conectar</button></form><div id="cloud-controls" class="crm-cloud-controls" hidden></div><p id="cloud-feedback" role="status"></p>';
+const dialog=document.createElement('dialog');dialog.className='crm-cloud-dialog';dialog.innerHTML='<h2>Banco compartilhado</h2><p>Entre com um usuário autorizado. Não use chave secreta ou service_role.</p><form id="cloud-login"><label>URL do Supabase<input id="cloud-url" type="url" required placeholder="https://projeto.supabase.co"></label><label>Chave pública (anon / publishable)<input id="cloud-key" required autocomplete="off"></label><label>E-mail<input id="cloud-email" type="email" required autocomplete="username"></label><label>Senha<input id="cloud-password" type="password" required autocomplete="current-password"></label><button class="btn primary" type="submit" value="login">Entrar</button><button class="btn ghost" type="submit" value="signup">Criar primeiro acesso</button></form><div id="cloud-controls" class="crm-cloud-controls" hidden></div><p id="cloud-feedback" role="status"></p>';
 document.body.append(dialog);
 dialog.append(button('Fechar',()=>dialog.close()));
 const prefKey='crm-integrado-cloud-preferred';
@@ -50,7 +50,7 @@ async function disconnect(){
   if(busy||refreshing)throw new Error('Aguarde a operação atual.');const contacts=await local.get();generation++;const oldClient=client,oldChannel=channel;active=false;useLocal();realtime=false;channel=null;client=null;revisions.clear();S.contacts=contacts;refreshUI();status('Salvo neste dispositivo');$('cloud-login').hidden=false;$('cloud-controls').hidden=true;feedback('Desconectado. Dados locais preservados.');if(oldClient){if(oldChannel)await oldClient.removeChannel(oldChannel).catch(()=>{});await oldClient.auth.signOut().catch(()=>{});}
 }
 $('cloud-login').addEventListener('submit',async e=>{
-  e.preventDefault();const form=e.currentTarget, submit=form.querySelector('button');submit.disabled=true;feedback('Validando conexão e permissões...');
+  e.preventDefault();const form=e.currentTarget, submit=e.submitter||form.querySelector('button');submit.disabled=true;feedback('Validando conexão e permissões...');
   let candidate;
   try{
     if(active)return;
@@ -61,7 +61,13 @@ $('cloud-login').addEventListener('submit',async e=>{
     else if(!key.startsWith('sb_publishable_'))throw new Error('Chave pública inválida.');
     const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm');
     candidate=createClient(url.origin,key,{auth:{persistSession:false,autoRefreshToken:true,detectSessionInUrl:false}});
-    const auth=assert(await candidate.auth.signInWithPassword({email:$('cloud-email').value.trim(),password:$('cloud-password').value}));
+    const credentials={email:$('cloud-email').value.trim(),password:$('cloud-password').value};
+    if(submit.value==='signup'){
+      const signup=assert(await candidate.auth.signUp({...credentials,options:{emailRedirectTo:location.origin+location.pathname}}));
+      if(!signup.session){feedback('Confira a confirmação no seu e-mail. Depois volte ao CRM e entre com a senha criada.');return;}
+    }
+    const auth=assert(await candidate.auth.signInWithPassword(credentials));
+    assert(await candidate.rpc('crm_claim_membership'));
     const member=assert(await candidate.from('crm_members').select('role').eq('user_id',auth.user.id).maybeSingle());if(!member)throw new Error('Usuário não autorizado para o CRM.');
     const rows=await allRows(candidate);client=candidate;active=true;cloudRequired=true;try{sessionStorage.setItem(prefKey,'yes');}catch{};generation++;S.contacts=installRows(rows);refreshUI();status('Banco compartilhado · conectado');form.hidden=true;$('cloud-controls').hidden=false;feedback('Conectado. Nenhum dado local foi enviado automaticamente.');
     channel=client.channel('crm-contacts').on('postgres_changes',{event:'*',schema:'public',table:'crm_contacts'},()=>{dirty=true;void refresh();}).subscribe(s=>{realtime=s==='SUBSCRIBED';if(active)status(realtime?'Banco compartilhado · tempo real':'Banco compartilhado · atualização automática');});
@@ -86,6 +92,12 @@ X.renderDetails=id=>{renderDetails(id);const c=X.contactById(id);if(!c)return;co
 function newClient(){
   const d=document.createElement('dialog');d.className='crm-cloud-dialog';d.innerHTML='<h2>Novo cliente</h2><form><label>Nome<input name="name" required></label><label>Telefone<input name="phone" type="tel"></label><label>Observação<textarea name="note"></textarea></label><div class="crm-field-grid"></div><button class="btn primary" type="submit">Cadastrar</button></form>';document.body.append(d);const f=d.querySelector('form'),get=addFields(d.querySelector('.crm-field-grid'),{});d.append(button('Cancelar',()=>d.close()));d.addEventListener('close',()=>d.remove());f.addEventListener('submit',async e=>{e.preventDefault();const b=f.querySelector('button');b.disabled=true;try{const fd=new FormData(f),now=X.nowIso(),name=String(fd.get('name')).trim();if(!name)throw new Error('Informe o nome.');const c={id:X.makeId(),name,phoneOriginal:String(fd.get('phone')),phone:X.normalizePhone(fd.get('phone'),'Brasil'),country:'Brasil',contacted:false,prospectStatus:'Não contatado',contactNote:String(fd.get('note')),nextContact:'',interactions:[],createdAt:now,updatedAt:now,...get()};if(U.phoneKey(c)&&S.contacts.some(v=>U.phoneKey(v)===U.phoneKey(c)))throw new Error('Telefone já cadastrado.');await X.dbPut(c);S.contacts.push(c);refreshUI();X.toast('Cliente cadastrado.');d.close();}catch(err){X.toast(String(err?.message||err));}finally{b.disabled=false;}});d.showModal();
 }
+const configuration=new URLSearchParams(location.hash.slice(1));
+if(configuration.has('url')&&configuration.has('key')){
+  try{sessionStorage.setItem('crm-integrado-config',JSON.stringify({url:configuration.get('url'),key:configuration.get('key')}));}catch{}
+  history.replaceState(null,'',location.pathname+location.search);
+}
+try{const cfg=JSON.parse(sessionStorage.getItem('crm-integrado-config')||'null');if(cfg){$('cloud-url').value=cfg.url||'';$('cloud-key').value=cfg.key||'';cloudRequired=true;sessionStorage.setItem(prefKey,'yes');}}catch{}
 if(cloudRequired){status('Reconecte ao banco compartilhado');dialog.showModal();}
 setInterval(()=>{if(active)void refresh();},12000);
 window.addEventListener('online',()=>{dirty=true;void refresh();});
