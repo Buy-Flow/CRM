@@ -6,7 +6,7 @@ create table public.crm_members (
 );
 create table public.crm_contacts (
   id text primary key check (length(id) between 1 and 128),
-  data jsonb not null check (jsonb_typeof(data)='object' and data->>'id'=id and length(trim(coalesce(data->>'name','')))>0),
+  data jsonb not null check (jsonb_typeof(data)='object' and data->>'id' is not null and data->>'id'=id and length(trim(coalesce(data->>'name','')))>0),
   revision bigint not null default 1,
   updated_at timestamptz not null default now(),
   deleted_at timestamptz,

@@ -28,10 +28,10 @@ async function apply(changes){
   catch(e){dirty=true;throw e;}finally{busy=false;}
 }
 X.dbGetAll=async()=>active?installRows(await allRows()):local.get();
-X.dbPut=async c=>{if(!active)return local.put(c);await apply(U.putChanges([c],revisions));return c;};
-X.dbBulkPut=async cs=>active?apply(U.putChanges(cs,revisions)):local.bulk(cs);
-X.dbDelete=async id=>active?apply(U.archiveChanges([id],revisions)):local.del(id);
-X.dbBulkDelete=async ids=>active?apply(U.archiveChanges(ids,revisions)):local.bulkDel(ids);
+X.dbPut=async c=>{requireCloud();if(!active)return local.put(c);await apply(U.putChanges([c],revisions));return c;};
+X.dbBulkPut=async cs=>{requireCloud();return active?apply(U.putChanges(cs,revisions)):local.bulk(cs);};
+X.dbDelete=async id=>{requireCloud();return active?apply(U.archiveChanges([id],revisions)):local.del(id);};
+X.dbBulkDelete=async ids=>{requireCloud();return active?apply(U.archiveChanges(ids,revisions)):local.bulkDel(ids);};
 X.updateContact=async(id,patch)=>{const i=S.contacts.findIndex(c=>c.id===id);if(i<0)throw new Error('Contato não encontrado');const updated={...S.contacts[i],...patch,updatedAt:X.nowIso()};await X.dbPut(updated);S.contacts[i]=updated;X.renderList();};
 window.addEventListener('unhandledrejection',e=>{fail(e.reason);});
 const button=(label,fn,primary=false)=>{const b=document.createElement('button');b.type='button';b.className='btn '+(primary?'primary':'ghost');b.textContent=label;b.addEventListener('click',async()=>{b.disabled=true;try{await fn();}catch(e){fail(e);}finally{b.disabled=false;}});return b;};
@@ -40,9 +40,14 @@ async function backup(){const contacts=await local.get();saveFile('crm-backup-lo
 const dialog=document.createElement('dialog');dialog.className='crm-cloud-dialog';dialog.innerHTML='<h2>Banco compartilhado</h2><p>Entre com um usuário autorizado. Não use chave secreta ou service_role.</p><form id="cloud-login"><label>URL do Supabase<input id="cloud-url" type="url" required placeholder="https://projeto.supabase.co"></label><label>Chave pública (anon / publishable)<input id="cloud-key" required autocomplete="off"></label><label>E-mail<input id="cloud-email" type="email" required autocomplete="username"></label><label>Senha<input id="cloud-password" type="password" required autocomplete="current-password"></label><button class="btn primary" type="submit">Conectar</button></form><div id="cloud-controls" class="crm-cloud-controls" hidden></div><p id="cloud-feedback" role="status"></p>';
 document.body.append(dialog);
 dialog.append(button('Fechar',()=>dialog.close()));
+const prefKey='crm-integrado-cloud-preferred';
+let cloudRequired=false;try{cloudRequired=sessionStorage.getItem(prefKey)==='yes';}catch{}
+const requireCloud=()=>{if(cloudRequired&&!active)throw new Error('Conecte ao banco compartilhado antes de alterar os dados.');};
+const useLocal=()=>{cloudRequired=false;try{sessionStorage.removeItem(prefKey);}catch{};status('Salvo neste dispositivo');};
+dialog.append(button('Usar apenas dados locais',()=>{if(active)throw new Error('Desconecte primeiro.');if(confirm('Usar somente os dados deste aparelho, sem sincronização?')){useLocal();dialog.close();}}));
 const feedback=msg=>{$('cloud-feedback').textContent=msg;};
 async function disconnect(){
-  generation++;active=false;realtime=false;if(channel&&client)await client.removeChannel(channel);if(client)await client.auth.signOut();channel=null;client=null;revisions.clear();S.contacts=await local.get();refreshUI();status('Salvo neste dispositivo');$('cloud-login').hidden=false;$('cloud-controls').hidden=true;feedback('Desconectado. Dados locais preservados.');
+  if(busy||refreshing)throw new Error('Aguarde a operação atual.');const contacts=await local.get();generation++;const oldClient=client,oldChannel=channel;active=false;useLocal();realtime=false;channel=null;client=null;revisions.clear();S.contacts=contacts;refreshUI();status('Salvo neste dispositivo');$('cloud-login').hidden=false;$('cloud-controls').hidden=true;feedback('Desconectado. Dados locais preservados.');if(oldClient){if(oldChannel)await oldClient.removeChannel(oldChannel).catch(()=>{});await oldClient.auth.signOut().catch(()=>{});}
 }
 $('cloud-login').addEventListener('submit',async e=>{
   e.preventDefault();const form=e.currentTarget, submit=form.querySelector('button');submit.disabled=true;feedback('Validando conexão e permissões...');
@@ -58,7 +63,7 @@ $('cloud-login').addEventListener('submit',async e=>{
     candidate=createClient(url.origin,key,{auth:{persistSession:false,autoRefreshToken:true,detectSessionInUrl:false}});
     const auth=assert(await candidate.auth.signInWithPassword({email:$('cloud-email').value.trim(),password:$('cloud-password').value}));
     const member=assert(await candidate.from('crm_members').select('role').eq('user_id',auth.user.id).maybeSingle());if(!member)throw new Error('Usuário não autorizado para o CRM.');
-    const rows=await allRows(candidate);client=candidate;active=true;generation++;S.contacts=installRows(rows);refreshUI();status('Banco compartilhado · conectado');form.hidden=true;$('cloud-controls').hidden=false;feedback('Conectado. Nenhum dado local foi enviado automaticamente.');
+    const rows=await allRows(candidate);client=candidate;active=true;cloudRequired=true;try{sessionStorage.setItem(prefKey,'yes');}catch{};generation++;S.contacts=installRows(rows);refreshUI();status('Banco compartilhado · conectado');form.hidden=true;$('cloud-controls').hidden=false;feedback('Conectado. Nenhum dado local foi enviado automaticamente.');
     channel=client.channel('crm-contacts').on('postgres_changes',{event:'*',schema:'public',table:'crm_contacts'},()=>{dirty=true;void refresh();}).subscribe(s=>{realtime=s==='SUBSCRIBED';if(active)status(realtime?'Banco compartilhado · tempo real':'Banco compartilhado · atualização automática');});
   }catch(e){if(candidate&&!active)await candidate.auth.signOut().catch(()=>{});feedback('Conexão não concluída: '+String(e?.message||e));}
   finally{$('cloud-password').value='';submit.disabled=false;}
@@ -81,6 +86,7 @@ X.renderDetails=id=>{renderDetails(id);const c=X.contactById(id);if(!c)return;co
 function newClient(){
   const d=document.createElement('dialog');d.className='crm-cloud-dialog';d.innerHTML='<h2>Novo cliente</h2><form><label>Nome<input name="name" required></label><label>Telefone<input name="phone" type="tel"></label><label>Observação<textarea name="note"></textarea></label><div class="crm-field-grid"></div><button class="btn primary" type="submit">Cadastrar</button></form>';document.body.append(d);const f=d.querySelector('form'),get=addFields(d.querySelector('.crm-field-grid'),{});d.append(button('Cancelar',()=>d.close()));d.addEventListener('close',()=>d.remove());f.addEventListener('submit',async e=>{e.preventDefault();const b=f.querySelector('button');b.disabled=true;try{const fd=new FormData(f),now=X.nowIso(),name=String(fd.get('name')).trim();if(!name)throw new Error('Informe o nome.');const c={id:X.makeId(),name,phoneOriginal:String(fd.get('phone')),phone:X.normalizePhone(fd.get('phone'),'Brasil'),country:'Brasil',contacted:false,prospectStatus:'Não contatado',contactNote:String(fd.get('note')),nextContact:'',interactions:[],createdAt:now,updatedAt:now,...get()};if(U.phoneKey(c)&&S.contacts.some(v=>U.phoneKey(v)===U.phoneKey(c)))throw new Error('Telefone já cadastrado.');await X.dbPut(c);S.contacts.push(c);refreshUI();X.toast('Cliente cadastrado.');d.close();}catch(err){X.toast(String(err?.message||err));}finally{b.disabled=false;}});d.showModal();
 }
+if(cloudRequired){status('Reconecte ao banco compartilhado');dialog.showModal();}
 setInterval(()=>{if(active)void refresh();},12000);
 window.addEventListener('online',()=>{dirty=true;void refresh();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh();});
