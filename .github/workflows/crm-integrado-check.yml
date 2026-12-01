@@ -1,0 +1,18 @@
+name: CRM integrado - verificacoes
+on:
+  push:
+    branches: [crm-integrado-base]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check crm-filtros/cloud-utils.js && node --check crm-filtros/cloud-sync.js && node --check crm-filtros/app-v2-actions.js
+      - run: node --test tests/cloud-utils.test.cjs
